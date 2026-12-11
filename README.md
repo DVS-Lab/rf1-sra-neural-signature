@@ -26,6 +26,19 @@ The launch first compares both coverage rules for the development participants r
 
 The verified ZIP is `work/colleague_exports/coverage95/all/subject_copes.zip` (the last directory matches `--tasks`). It contains a flat `images/` folder of signed COPEs, `images.csv` and a README with sample counts. The CSV records baseline age in years, tSNR, mean FD in mm and coverage in percent. Two-run summaries are the unweighted means of the contributing runs. It also records each run’s values, contrast name, source level, checksums and companion zstat availability. Flags identify the archived matched development samples. All participant-level outputs stay under Git-ignored `work/`. A repeat launch verifies an existing package against its sources.
 
+### Follow-up Doors and Ultimatum Game package
+
+Run this in the same Linux2 analysis checkout. The fetch makes the two pinned QC snapshots available locally.
+
+```bash
+cd /ZPOOL/data/projects/rf1-sra-neural-signature
+git pull --ff-only && git -C ../rf1-sra-linux2 fetch origin main && python3 -u code/export_colleague_followup.py
+```
+
+This generates `work/colleague_exports/coverage95/followup/subject_copes.zip`. It contains session 02 win and loss COPEs for social and monetary Doors, and all available model-3 activation contrasts from the UGR decision epoch at sessions 01 and 02. UGR includes the four sociality-by-endowment conditions, their offer slopes and nine fitted combinations. Use `--dry-run` for a counts-only preview. A run prints sample sizes for each task and visit, paired UGR counts, and the path and size of the verified ZIP on export.
+
+The exporter checks the same development allowlist and excludes all 62 protected participants across both visits. QC and FEAT inputs are matched by participant, visit, task and run. Older QC records retain the first archive’s decisions. Newly measured runs use the same original motion/tSNR fences and 95% coverage minimum. Rows are included independently by visit. Join the two archives on `participant_id`, `task` and `cope_index` to match Doors contrasts across visits. The CSV retains the original columns, including **baseline** age in both sessions and visit-specific tSNR, mean FD and coverage.
+
 ### Reviewing group coverage before sharing
 
 Open `reports/revised/coverage95_masks/all/REPORT.md` after the combined launch. The report contains both masks, anatomical overlays and signed change maps for each task, the two partner tasks together, the two Doors games together and all four tasks together. The table gives participant Ns, coverage of the full 2-mm MNI brain template, voxels lost and gained, the percentage of the historical mask retained, and Dice overlap. The regional table measures coverage in the historical cerebellum and brainstem region when its verified reference is available. Only the aggregate review directory belongs in Git for this handoff.

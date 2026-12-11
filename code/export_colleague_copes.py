@@ -22,7 +22,7 @@ from inventory import feat_dir, header_info
 from preflight import estimable_contrasts, parse_fsf, read_feat_matrix, verify_design_con, verify_l1, verify_l2
 from revised_design import revised_config
 from revised_samples import RevisedGuard
-from review_qc_attrition import flag, normalized_qc
+from review_qc_attrition import flag
 from utils import InputUnavailable, PipelineError, load_config, sha256
 
 
@@ -30,7 +30,7 @@ PARTNERS = ('sharedreward', 'trust')
 DOORS = ('socialdoors', 'doors')
 TASK_SETS = {'all': PARTNERS + DOORS, 'partners': PARTNERS, 'doors': DOORS}
 COPE_INDICES = {'sharedreward': range(1, 7), 'trust': range(4, 10),
-                'socialdoors': (1, 2), 'doors': (1, 2)}
+                'socialdoors': (1, 2), 'doors': (1, 2), 'ugr': range(1, 18)}
 PARTNER_NAMES = {'C': 'computer', 'F': 'friend', 'S': 'stranger'}
 OUTCOMES = {'pun': 'punishment', 'rew': 'reward', 'def': 'defection', 'rec': 'reciprocation'}
 QC_METRICS = ('tsnr', 'fd_mean', 'brain_coverage_pct')
@@ -76,16 +76,35 @@ def baseline_ages(base, people):
     return ages.reindex(people)
 
 
-def frozen_run_qc(base, people):
-    frozen, _, _ = frozen_qc_tables(base)
-    qc = pd.read_csv(BytesIO(frozen), sep='\t', dtype=str, keep_default_na=False)
-    ids = {s.removeprefix('sub-') for s in people}
-    qc = normalized_qc(qc[qc.subject.str.removeprefix('sub-').isin(ids)]).sort_index()
+def visit_run_qc(raw, people, session, tasks):
+    """Index only allowlisted QC for one visit. Run numbers repeat across visits."""
+    if session not in ('ses-01', 'ses-02'):
+        raise PipelineError(f'Unexpected QC session: {session}')
+    qc = pd.read_csv(BytesIO(raw), sep='\t', dtype=str, keep_default_na=False)
+    required = {'subject', 'session', 'task', 'run', 'tsnr_outlier', 'fd_mean_outlier', 'brain_coverage_outlier'}
+    if not required.issubset(qc):
+        raise PipelineError('Frozen run-level QC table lacks required columns')
+    qc['subject'] = 'sub-' + qc.subject.str.removeprefix('sub-')
+    visits = qc.session.str.removeprefix('ses-').str.zfill(2)
+    qc = qc[qc.subject.isin(people) & qc.task.isin(tasks) & visits.eq(session[-2:])].copy()
+    runs = pd.to_numeric(qc.run, errors='raise')
+    if not runs.isin((1, 2)).all():
+        raise PipelineError(f'Unexpected run number in {session} QC records')
+    qc['run'] = runs.astype(int)
+    keys = ['subject', 'task', 'run']
+    if qc.duplicated(keys).any():
+        raise PipelineError(f'Duplicate {session} participant/task/run QC records')
+    qc = qc.set_index(keys).sort_index()
     for metric in QC_METRICS:
         if metric not in qc:
             raise PipelineError(f'Frozen run-level QC table lacks {metric}')
         qc[metric] = pd.to_numeric(qc[metric], errors='coerce')
     return qc
+
+
+def frozen_run_qc(base, people, *, session='ses-01', tasks=TASK_SETS['all']):
+    frozen, _, _ = frozen_qc_tables(base)
+    return visit_run_qc(frozen, people, session, tasks)
 
 
 def run_covariates(qc, subject, task, runs):
@@ -142,7 +161,43 @@ def coverage_review(qc, tasks):
     return pd.DataFrame(rows)
 
 
-def fitted_maps(scope, subject, task, runs, indices):
+def visit_feat_dir(c, subject, task, level, run=None, *, session='ses-01'):
+    first = feat_dir(c, subject, task, level, run)
+    if session == 'ses-01':
+        return first
+    if session != 'ses-02' or task not in (*DOORS, 'ugr') or first.parent.name != 'ses-01':
+        raise PipelineError('Unsupported task or session for follow-up FEAT inputs')
+    return first.parent.parent / session / first.name.replace('_ses-01_', '_ses-02_')
+
+
+def visit_source(scope, subject, path, root, session):
+    scope['guard'].check([subject], scope['subjects'])
+    relative = path.relative_to(root)
+    if (relative.parts[:4] != ('derivatives', 'fsl', subject, session)
+            or path.resolve() != root.resolve() / relative):
+        raise PipelineError('Unexpected FEAT source, cross-participant alias or session mismatch')
+    if not path.is_file() or not path.stat().st_size:
+        raise InputUnavailable('missing_fitted_source')
+    return path
+
+
+def visit_bold(scope, path, subject, session):
+    # FEAT may store the input without its NIfTI extension. Check the saved input identity.
+    if not path.name.endswith(('.nii', '.nii.gz')):
+        path = Path(str(path) + '.nii.gz')
+    resolved = path.resolve()
+    if not path.is_absolute() or resolved.name != path.name:
+        raise PipelineError('Unexpected BOLD input filename')
+    for location in (path, resolved):
+        if (subject not in location.parts or session not in location.parts
+                or not any(location.is_relative_to(root.resolve()) for root in scope['c'].repos.values())
+                or any(part.startswith('sub-') and part != subject for part in location.parent.parts)
+                or any(part.startswith('ses-') and part != session for part in location.parent.parts)):
+            raise PipelineError('Unexpected BOLD participant, session or source repository')
+    return path
+
+
+def fitted_maps(scope, subject, task, runs, indices, *, session='ses-01'):
     """Verify the fitted run(s), contrast names and weights before selecting COPE files."""
     scope['guard'].check([subject], scope['subjects'])
     c = scope['c']
@@ -157,22 +212,30 @@ def fitted_maps(scope, subject, task, runs, indices):
     else:
         spec = c.contrasts[task]
         root = c.repos[spec['repository']]
-        run_dirs = [feat_dir(c, subject, task, 'L1', r) for r in runs]
-        output = feat_dir(c, subject, task, 'L2') if len(runs) == 2 else run_dirs[0]
+        run_dirs = [visit_feat_dir(c, subject, task, 'L1', r, session=session) for r in runs]
+        output = visit_feat_dir(c, subject, task, 'L2', session=session) if len(runs) == 2 else run_dirs[0]
+
+    followup = task == 'ugr' or session == 'ses-02'
+
+    def fitted_file(path):
+        if followup:
+            return visit_source(scope, subject, path, root, session)
+        return source_path(scope, subject, path, root)
 
     for r, run_dir in zip(runs, run_dirs):
-        values = parse_fsf(source_path(scope, subject, run_dir / 'design.fsf', root))
+        values = parse_fsf(fitted_file(run_dir / 'design.fsf'))
         verify_l1(values, spec, rendered=True)
-        contrasts = verify_design_con(source_path(scope, subject, run_dir / 'design.con', root), spec)
-        bold = guard_path(scope, Path(values.get('feat_files(1)', '')), subject)
-        if (not bold.name.startswith(subject + '_ses-01_') or f'_task-{task}_run-{r}_' not in bold.name or
+        contrasts = verify_design_con(fitted_file(run_dir / 'design.con'), spec)
+        input_path = Path(values.get('feat_files(1)', ''))
+        bold = visit_bold(scope, input_path, subject, session) if followup else guard_path(scope, input_path, subject)
+        if (not bold.name.startswith(f'{subject}_{session}_') or f'_task-{task}_run-{r}_' not in bold.name or
                 f'_space-{c.analysis["space"]}_' not in bold.name):
             raise PipelineError(f'{subject} {task} L1 uses an unexpected participant, session, run or space')
-        design = read_feat_matrix(source_path(scope, subject, run_dir / 'design.mat', root))
+        design = read_feat_matrix(fitted_file(run_dir / 'design.mat'))
         estimable = estimable_contrasts(design, contrasts[np.asarray(indices, dtype=int) - 1])
         indices = [k for k, ok in zip(indices, estimable) if ok]
     if len(runs) == 2:
-        values = parse_fsf(source_path(scope, subject, output / 'design.fsf', root))
+        values = parse_fsf(fitted_file(output / 'design.fsf'))
         verify_l2(values, spec)
         for i, run_dir in enumerate(run_dirs, 1):
             if Path(values.get(f'feat_files({i})', '')).resolve() != run_dir.resolve():
@@ -183,7 +246,7 @@ def fitted_maps(scope, subject, task, runs, indices):
         stats = output / f'cope{k}.feat/stats' if len(runs) == 2 else output / 'stats'
         number = 1 if len(runs) == 2 else k
         try:
-            path = source_path(scope, subject, stats / f'cope{number}.nii.gz', root)
+            path = fitted_file(stats / f'cope{number}.nii.gz')
             # A same-person symlink can also point to a different task, contrast, or statistic.
             expected_tail = path.relative_to(root / 'derivatives/fsl').parts
             resolved = path.resolve()
@@ -206,7 +269,7 @@ def qualifying_runs(scope, qc, subject, task, *, historical=False):
             return (), 'no_verified_phase_outcomes'
         candidates = unit['runs']
     else:
-        candidates = (1, 2) if task == 'trust' else (1,)
+        candidates = (1, 2) if task in ('trust', 'ugr') else (1,)
 
     passing, reasons = [], set()
     for r in candidates:
@@ -219,14 +282,14 @@ def qualifying_runs(scope, qc, subject, task, *, historical=False):
     return tuple(passing), '+'.join(sorted(reasons))
 
 
-def select_maps(scope, qc, subject, task, *, historical=False):
+def select_maps(scope, qc, subject, task, *, historical=False, session='ses-01'):
     """Select one existing subject estimate per available condition from qualifying runs."""
     runs, reason = qualifying_runs(scope, qc, subject, task, historical=historical)
     if not runs:
         raise InputUnavailable(reason)
     indices = tuple(COPE_INDICES[task])
     try:
-        images = fitted_maps(scope, subject, task, runs, indices)
+        images = fitted_maps(scope, subject, task, runs, indices, session=session)
     except InputUnavailable:
         if len(runs) == 1:
             raise
@@ -237,7 +300,7 @@ def select_maps(scope, qc, subject, task, *, historical=False):
         singles = []
         for r in runs:
             try:
-                singles.append(fitted_maps(scope, subject, task, (r,), missing))
+                singles.append(fitted_maps(scope, subject, task, (r,), missing, session=session))
             except InputUnavailable:
                 continue
         for k in missing:
@@ -272,7 +335,7 @@ def overlap_text(participants, complete):
     return text
 
 
-def image_plan(base, tasks, scope, ages, qc):
+def image_plan(base, tasks, scope, ages, qc, *, session='ses-01'):
     if 'sharedreward' in tasks:
         scope['phase_index'] = phase_index(scope)
     sources, rows, participants, complete = [], [], {}, {}
@@ -283,12 +346,12 @@ def image_plan(base, tasks, scope, ages, qc):
         omitted, missing_contrasts = Counter(), Counter()
         for subject in scope['subjects']:
             try:
-                images, missing = select_maps(scope, qc, subject, task)
+                images, missing = select_maps(scope, qc, subject, task, session=session)
             except InputUnavailable as exc:
                 omitted[str(exc)] += 1
                 continue
             except PipelineError as exc:
-                raise PipelineError(f'{subject}, {task}: {exc}') from exc
+                raise PipelineError(f'{subject}, {session}, {task}: {exc}') from exc
             missing_contrasts.update(missing.values())
             quality = {runs: run_covariates(qc, subject, task, runs)
                        for runs in {im.runs for im in images.values()}}
@@ -300,10 +363,13 @@ def image_plan(base, tasks, scope, ages, qc):
                 if task in PARTNERS:
                     prefix, suffix = name.split('_')
                     partner, outcome = PARTNER_NAMES[prefix], OUTCOMES[suffix]
-                filename = f'images/{subject}_ses-01_task-{task}_cope-{k:02d}_{name}.nii.gz'
-                rows.append(dict(filename=filename, participant_id=subject, session='ses-01', task=task,
-                                 phase='outcome', cope_index=k, contrast_name=name, partner=partner,
-                                 outcome=outcome, source_level=level,
+                # FSL's UGR labels include characters that OneDrive disallows in filenames.
+                label = '' if task == 'ugr' else '_' + name
+                filename = f'images/{subject}_{session}_task-{task}_cope-{k:02d}{label}.nii.gz'
+                rows.append(dict(filename=filename, participant_id=subject, session=session, task=task,
+                                 phase='decision' if task == 'ugr' else 'outcome',
+                                 cope_index=k, contrast_name=name, partner=partner,
+                                 outcome='' if task == 'ugr' else outcome, source_level=level,
                                  retained_runs=','.join(map(str, runs)), n_runs=len(runs),
                                  age='' if pd.isna(age) else age, **quality[runs],
                                  complete_task_conditions=not missing,
@@ -312,12 +378,10 @@ def image_plan(base, tasks, scope, ages, qc):
                                  source_zstat_available=im.has_zstat, source_sha256=sha256(im.path)))
                 sources.append(im.path)
         participants[task], complete[task], levels = task_counts(rows, task)
-        print(f'{task}: {len(participants[task])} participants, {len(complete[task])} with every condition. '
+        print(f'{session} {task}: {len(participants[task])} participants, {len(complete[task])} with every condition. '
               f'COPEs: {levels["L1"]} L1, {levels["L2"]} L2. Omitted participant-tasks: {dict(omitted)}. '
               f'Missing contrasts in partial sets: {dict(missing_contrasts)}.', flush=True)
     print(overlap_text(participants, complete), flush=True)
-    if not rows:
-        raise PipelineError('No shareable outcome maps in the requested tasks')
     if len(rows) != len(sources) or len({r['filename'] for r in rows}) != len(rows):
         raise PipelineError('Missing source or duplicate subject/contrast entry')
     scope['guard'].check((r['participant_id'] for r in rows), scope['subjects'])
@@ -444,11 +508,18 @@ def export(base, task_set, dry_run=False, qc_only=False):
     # The FEAT matrices are small. A single BLAS thread avoids oversubscribing Linux2.
     with threadpool_limits(limits=1, user_api='blas'):
         sources, rows = image_plan(base, tasks, scope, ages, qc)
+    if not rows:
+        raise PipelineError('No shareable outcome maps in the requested tasks')
     print(f'{len(rows)} subject-level COPEs. Companion zstats present for '
           f'{sum(r["source_zstat_available"] for r in rows)}/{len(rows)}.', flush=True)
     if dry_run:
         return
     notes = release_notes(rows, tasks, coverage_counts)
+    write_package(destination, sources, rows, notes)
+    return scope, qc, sources, rows
+
+
+def write_package(destination, sources, rows, notes):
     if destination.exists():
         verify_package(destination, rows, notes)
     else:
@@ -478,7 +549,6 @@ def export(base, task_set, dry_run=False, qc_only=False):
             stage.rename(destination)
     archive = destination / 'subject_copes.zip'
     print(f'Verified {archive} ({archive.stat().st_size / 2**20:.1f} MiB)', flush=True)
-    return scope, qc, sources, rows
 
 
 if __name__ == '__main__':
