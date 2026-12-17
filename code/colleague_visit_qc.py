@@ -37,6 +37,11 @@ def followup_run_qc(base, people, session, tasks):
     original = frozen_run_qc(base, people, session=session, tasks=tasks)
     raw = qc_blob(root, MEASUREMENTS_COMMIT, 'run_qc.tsv', MEASUREMENTS_HASH)
     newer = visit_run_qc(raw, people, session, tasks)
+    return extend_qc(root, original, newer, session)
+
+
+def extend_qc(root, original, newer, session):
+    """Use the first archive's fences for new measurements in a single visit."""
     # Ignore the newer snapshot's recalibrated flags. Only its new measurements
     # are needed; the first release already has its final decision on older keys.
     added = newer.loc[~newer.index.isin(original.index), list(QC_METRICS)].copy()
@@ -47,6 +52,8 @@ def followup_run_qc(base, people, session, tasks):
         paradigms = added.index.get_level_values('task').map(PARADIGM)
         for metric, fence_column in (('tsnr', 'lower_fence'), ('fd_mean', 'upper_fence')):
             limits = paradigms.map(fences.xs(metric, level='metric')[fence_column]).to_numpy()
+            if pd.isna(limits).any():
+                raise PipelineError('Missing original QC fence for a requested task')
             outside = added[metric].lt(limits) if metric == 'tsnr' else added[metric].gt(limits)
             added[metric + '_outlier'] = outside.where(added[metric].notna(), None)
     print(f'{session} allowed QC rows by task, original: '
