@@ -51,6 +51,8 @@ The final `Verified` line gives the size and absolute path under `work/colleague
 
 For a later Wave 2 intake, `python3 -u code/scan_colleague_followup.py` previews source and BIDS folders, registry gaps and potential pairs without opening images. A scan can join only after conversion, QC, upstream AFNI registration and successful FEAT fitting. The default staged QC table is `work/wave2-finish-20261214-213232-927626/qc/run_qc.tsv` in rf1-sra-linux2. For a new batch pass `--staged-qc` with the path to its complete `work/.../qc/run_qc.tsv` to the scanner, dry run and export. The exporter stops if this table misses a registered development follow-up run. No conversion, fitting, paper analysis or validation scoring is launched here.
 
+For an internal metadata-only audit of the protected and development groups or a separate pilot on a verified development release, see [Two visit feasibility and development pilot](docs/LONGITUDINAL_FEASIBILITY.md).
+
 ### Reviewing group coverage before sharing
 
 Open `reports/revised/coverage95_masks/all/REPORT.md` after the combined launch. The report contains both masks, anatomical overlays and signed change maps for each task, the two partner tasks together, the two Doors games together and all four tasks together. The table gives participant Ns, coverage of the full 2-mm MNI brain template, voxels lost and gained, the percentage of the historical mask retained, and Dice overlap. The regional table measures coverage in the historical cerebellum and brainstem region when its verified reference is available. Only the aggregate review directory belongs in Git for this handoff.
