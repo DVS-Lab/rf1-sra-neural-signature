@@ -1,11 +1,20 @@
-# RF1-SRA follow-up COPEs
+# RF1-SRA AFNI target-6 COPEs at sessions 01 and 02
 
 {summary}
 
 Each row of images.csv identifies one participant, visit, task and fitted contrast in images/.
-Use participant_id, task and cope_index to match visits. The first archive supplies session 01
-Doors outcomes. Eligibility is independent across visits and tasks. Everyone ever reserved for
+Use participant_id, task and cope_index to match visits. Use this archive for both visits.
+Its session 01 Doors maps replace those in the first archive for longitudinal comparisons.
+Eligibility is independent across visits and tasks. Everyone ever reserved for
 validation (62 people) and current source exclusions were removed before image selection.
+
+## Processing
+
+Both visits use the AFNI 6 mm FWHM target and zero additional smoothing in FSL FEAT.
+Measured smoothness can vary. The designs use fMRIPrep motion, framewise displacement,
+available aCompCor and applicable cosine and nonsteady-state columns. TEDANA components
+are excluded. The number of nuisance columns, acquisition timing and usable runs can vary.
+The exporter checked fitted TR against each acquisition and verified a common spatial grid.
 
 ## Contrasts
 
@@ -23,8 +32,8 @@ and run. COPEs 9–17 combine the condition effects using the fitted contrast we
 ## Selection and CSV
 
 For each UGR contrast, two qualifying runs use their fitted fixed-effects L2. One qualifying
-run contributes its fitted L1. If the L2 is unavailable or the contrast is inestimable in
-one run, a single available and estimable L1 can contribute. A contrast with two usable L1s
+run contributes its fitted L1. A single verified and estimable L1 can contribute
+when the other run lacks a fit, fails QC or cannot estimate that contrast. A contrast with two usable L1s
 and no fitted L2 is omitted. complete_task_conditions refers to the same visit and task.
 Missing maps have no row.
 
@@ -38,10 +47,16 @@ Each run requires measured coverage of at least 95% of the reference QC target, 
 high-motion and low-tSNR flags, and known QC values. The target excludes cerebellum and
 brainstem. The original per-paradigm 1.5-IQR flags and measurements come from rf1-sra-linux2
 commit {qc_commit}. For newly measured runs the same numeric fences apply to measurements
-from commit {new_qc}. The Doors games share fences. in_paper_partner_pair and
+from commit {new_qc} and the staged follow-up QC snapshot.
+The Doors games share fences. in_paper_partner_pair and
 in_paper_three_paradigm refer to the original baseline development cohorts.
 
 The signed FEAT effect estimates retain their fitted values and MNI152NLin6Asym grids.
 Free-text NIfTI fields and extensions have been removed. source_zstat_available records
 whether a companion Z statistic exists. source_sha256 fingerprints the input COPE and
 sha256 verifies the distributed NIfTI.
+
+Source fingerprints for the lab (SHA-256)
+
+- AFNI input registry `{registry_hash}`
+- Staged run QC `{staged_hash}`

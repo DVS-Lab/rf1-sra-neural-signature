@@ -335,18 +335,19 @@ def overlap_text(participants, complete):
     return text
 
 
-def image_plan(base, tasks, scope, ages, qc, *, session='ses-01'):
+def image_plan(base, tasks, scope, ages, qc, *, session='ses-01', selector=select_maps):
     if 'sharedreward' in tasks:
         scope['phase_index'] = phase_index(scope)
     sources, rows, participants, complete = [], [], {}, {}
     for task in tasks:
-        root = base.repos['socdoors' if task in DOORS else task] / 'derivatives/fsl'
-        if not root.is_dir() or not os.access(root, os.R_OK | os.X_OK):
-            raise PipelineError(f'{task} FEAT source tree is unavailable: {root}')
+        if selector is select_maps:
+            root = base.repos['socdoors' if task in DOORS else task] / 'derivatives/fsl'
+            if not root.is_dir() or not os.access(root, os.R_OK | os.X_OK):
+                raise PipelineError(f'{task} FEAT source tree is unavailable: {root}')
         omitted, missing_contrasts = Counter(), Counter()
         for subject in scope['subjects']:
             try:
-                images, missing = select_maps(scope, qc, subject, task, session=session)
+                images, missing = selector(scope, qc, subject, task, session=session)
             except InputUnavailable as exc:
                 omitted[str(exc)] += 1
                 continue

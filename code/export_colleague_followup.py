@@ -1,20 +1,23 @@
-"""Export follow-up Doors outcomes and both visits' UGR decision COPEs on Linux2."""
+"""Export AFNI target-6 Doors outcomes and UGR decisions from both visits on Linux2."""
 import argparse
+import hashlib
+import json
 from pathlib import Path
 import sys
 from zipfile import BadZipFile
 
 from threadpoolctl import threadpool_limits
 
-from colleague_ugr import ugr_spec
-from colleague_visit_qc import MEASUREMENTS_COMMIT, followup_run_qc
+from colleague_afni6 import AfniMaps
+from colleague_visit_qc import MEASUREMENTS_COMMIT
 from doors_voxelwise import QC_COMMIT
-from export_colleague_copes import baseline_ages, export_scope, image_plan, task_counts, write_package
-from utils import PipelineError, load_config
+from export_colleague_copes import baseline_ages, image_plan, task_counts, write_package
+from scan_colleague_followup import REGISTRY, STAGED_QC, TASKS, followup_inputs, present, registered_qc
+from utils import PipelineError, load_config, sha256
 
 
-VISITS = {'ses-01': ('ugr',), 'ses-02': ('socialdoors', 'doors', 'ugr')}
-DESTINATION = Path('work/colleague_exports/coverage95/followup')
+VISITS = ('ses-01', 'ses-02')
+DESTINATION = Path('work/colleague_exports/coverage95/afni6')
 
 
 def release_summary(rows):
@@ -24,9 +27,9 @@ def release_summary(rows):
              '| --- | --- | ---: | ---: | ---: | ---: |']
     complete = {}
     missing = []
-    for session, tasks in VISITS.items():
+    for session in VISITS:
         visit = [r for r in rows if r['session'] == session]
-        for task in tasks:
+        for task in TASKS:
             available, complete[session, task], levels = task_counts(visit, task)
             lines.append(f'| {session} | {task} | {len(available)} | {len(complete[session, task])} | '
                          f'{levels["L1"]} | {levels["L2"]} |')
@@ -38,47 +41,66 @@ def release_summary(rows):
     ugr_keys = {s: {(r['participant_id'], r['cope_index']) for r in rows
                     if r['session'] == s and r['task'] == 'ugr'} for s in VISITS}
     paired = {s for s, _ in ugr_keys['ses-01'] & ugr_keys['ses-02']}
-    paired_full = complete['ses-01', 'ugr'] & complete['ses-02', 'ugr']
-    doors_full = complete['ses-02', 'socialdoors'] & complete['ses-02', 'doors']
+    both = {task: complete['ses-01', task] & complete['ses-02', task] for task in TASKS}
+    doors_full = both['socialdoors'] & both['doors']
     lines.extend(['', f'{len(paired)} people have at least one matching UGR contrast at both visits. '
-                  f'{len(paired_full)} have all 17 at both visits. '
-                  f'{len(doors_full)} have all four Doors outcome maps at follow-up.'])
+                  f'{len(both["ugr"])} have all 17 at both visits. '
+                  f'{len(both["socialdoors"])} have both Social Doors outcomes at both visits and '
+                  f'{len(both["doors"])} have both monetary Doors outcomes at both visits. '
+                  f'{len(doors_full)} have all four Doors outcomes at both visits. '
+                  f'{len(doors_full & both["ugr"])} have all 21 contrasts at both visits.'])
     return '\n'.join(lines)
 
 
-def export_followup(base, dry_run=False):
-    destination = base.output(DESTINATION)
-    if destination != base.root / DESTINATION:
-        raise PipelineError('Follow-up export location resolves outside its designated work folder')
-    scope = export_scope(base)
-    # The paper's revised modeling configuration omits UGR. Extend only this private export.
-    c = scope['c']
-    c.repos['ugr'] = base.repos['ugr']
-    spec = c.contrasts['ugr'] = ugr_spec(base)
+def export_followup(base, dry_run=False, staged_qc=STAGED_QC):
+    registry = base.repos['linux2'] / REGISTRY
+    if not present(registry):
+        raise PipelineError('Missing AFNI target-6 input registry')
+    registry_hash = sha256(registry)
+    scope, runs, staged, _, recent = followup_inputs(base, staged_qc)
+    snapshots = registry_hash, sha256(staged)
+    select = AfniMaps(base, scope, runs)
     ages = baseline_ages(base, scope['subjects'])
+    qc = {s: registered_qc(base, scope['subjects'], s, runs, staged) for s in VISITS}
     sources, rows = [], []
     with threadpool_limits(limits=1, user_api='blas'):
-        for session, tasks in VISITS.items():
-            qc = followup_run_qc(base, scope['subjects'], session, tasks)
-            paths, visit = image_plan(base, tasks, scope, ages, qc, session=session)
+        for session in VISITS:
+            paths, visit = image_plan(base, TASKS, scope, ages, qc[session], session=session, selector=select)
             sources.extend(paths)
             rows.extend(visit)
     scope['guard'].check([r['participant_id'] for r in rows], scope['subjects'])
+    if snapshots != (sha256(registry), sha256(staged)):
+        raise PipelineError('Registry or QC changed during selection. Retry after upstream processing finishes.')
+    select.describe_runs()
+    print('QC-passing runs without a registered fit:', dict(sorted(select.missing.items())))
+    added = recent & {r['participant_id'] for r in rows if r['session'] == 'ses-02'}
+    print(f'Wave 2 additions with at least one selected map: {len(added)}/{len(recent)}.')
     summary = release_summary(rows)
     print(summary, flush=True)
-    if dry_run:
-        print('Dry run complete. No archive written.')
-        return
+    spec = scope['c'].contrasts['ugr']
     contrasts = '\n'.join(f'| {k} | {item["name"]} |' for k, item in spec['copes'].items())
     notes = (Path(__file__).with_name('colleague_followup_readme.md').read_text()
-             .format(summary=summary, contrasts=contrasts, qc_commit=QC_COMMIT, new_qc=MEASUREMENTS_COMMIT))
-    write_package(destination, sources, rows, notes)
+             .format(summary=summary, contrasts=contrasts, qc_commit=QC_COMMIT, new_qc=MEASUREMENTS_COMMIT,
+                     registry_hash=snapshots[0], staged_hash=snapshots[1]))
+    # Immutable folders let a later intake coexist with a verified earlier release.
+    release = hashlib.sha256((notes + json.dumps(rows, sort_keys=True, default=str)).encode()).hexdigest()[:16]
+    relative = DESTINATION / release
+    destination = base.output(relative)
+    if destination != base.root / relative:
+        raise PipelineError('Follow-up export location resolves outside its designated work folder')
+    if dry_run:
+        print(f'Dry run complete. No archive written. Planned directory: {destination}')
+    else:
+        write_package(destination, sources, rows, notes)
+    return destination
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true', help='Audit inputs and print counts without writing a ZIP')
+    parser.add_argument('--staged-qc', default=STAGED_QC, help='Complete run QC snapshot under Linux2 work/')
+    args = parser.parse_args()
     try:
-        export_followup(load_config(), parser.parse_args().dry_run)
-    except (PipelineError, OSError, ValueError, BadZipFile) as exc:
+        export_followup(load_config(), args.dry_run, args.staged_qc)
+    except (PipelineError, OSError, ValueError, KeyError, BadZipFile) as exc:
         sys.exit(f'Follow-up export stopped: {exc}')

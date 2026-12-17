@@ -26,18 +26,30 @@ The launch first compares both coverage rules for the development participants r
 
 The verified ZIP is `work/colleague_exports/coverage95/all/subject_copes.zip` (the last directory matches `--tasks`). It contains a flat `images/` folder of signed COPEs, `images.csv` and a README with sample counts. The CSV records baseline age in years, tSNR, mean FD in mm and coverage in percent. Two-run summaries are the unweighted means of the contributing runs. It also records each run’s values, contrast name, source level, checksums and companion zstat availability. Flags identify the archived matched development samples. All participant-level outputs stay under Git-ignored `work/`. A repeat launch verifies an existing package against its sources.
 
-### Follow-up Doors and Ultimatum Game package
+### Two-visit AFNI target-6 package for Social Doors, monetary Doors and UGR
 
-Run this in the same Linux2 analysis checkout. The fetch makes the two pinned QC snapshots available locally.
+Run in the analysis checkout on Linux2. Fetching the Linux2 history makes both pinned QC snapshots available without updating the production checkout.
 
 ```bash
 cd /ZPOOL/data/projects/rf1-sra-neural-signature
-git pull --ff-only && git -C ../rf1-sra-linux2 fetch origin main && python3 -u code/export_colleague_followup.py
+git pull --ff-only && git -C ../rf1-sra-linux2 fetch origin main && python3 -u code/export_colleague_followup.py --dry-run
 ```
 
-This generates `work/colleague_exports/coverage95/followup/subject_copes.zip`. It contains session 02 win and loss COPEs for social and monetary Doors, and all available model-3 activation contrasts from the UGR decision epoch at sessions 01 and 02. UGR includes the four sociality-by-endowment conditions, their offer slopes and nine fitted combinations. Use `--dry-run` for a counts-only preview. A run prints sample sizes for each task and visit, paired UGR counts, and the path and size of the verified ZIP on export.
+Review the visit and paired counts, omissions, contributing-run smoothness, TR and aCompCor counts. The dry run reads development COPE headers and hashes the selected source files. To create and verify the ZIP, run
 
-The exporter checks the same development allowlist and excludes all 62 protected participants across both visits. QC and FEAT inputs are matched by participant, visit, task and run. Older QC records retain the first archive’s decisions. Newly measured runs use the same original motion/tSNR fences and 95% coverage minimum. Rows are included independently by visit. Join the two archives on `participant_id`, `task` and `cope_index` to match Doors contrasts across visits. The CSV retains the original columns, including **baseline** age in both sessions and visit-specific tSNR, mean FD and coverage.
+```bash
+python3 -u code/export_colleague_followup.py
+```
+
+The final `Verified` line gives the size and absolute path under `work/colleague_exports/coverage95/afni6/<release>/subject_copes.zip`. The release ID depends on the manifest and documentation. Repeating an unchanged export checks the existing package. A changed release gets a separate folder. Keep these private files out of Git.
+
+- Use this ZIP for **both visits**. It replaces the baseline Doors images from the earlier archive for these analyses. Each game contributes separate win and loss COPEs from its own L1. The combined Doors mean would erase the distinction between the games.
+- UGR contributes up to 17 signed model-3 decision COPEs per visit. Each contrast uses the fitted within-visit fixed-effects mean when both runs pass QC and can estimate it. A sole usable run contributes its L1. Two usable runs without a fitted L2 are omitted for that contrast.
+- The exporter checks the development allowlist, all 62 protected people across both visits and current source exclusions before selecting images. Visits and tasks qualify independently. Join on `participant_id`, `task` and `cope_index` for retest pairs. The original CSV schema retains baseline age on both visits and visit-specific run metrics.
+- The original motion and tSNR fences and minimum 95% coverage apply to each contributing run. Older QC decisions take precedence. Newly measured follow-up runs use the original fences with staged measurements. Unknown QC is ineligible.
+- The Linux2 registry `derivatives/afni6-v1/inputs.tsv` identifies each target-6 input as historical or Wave 2. The exporter verifies AFNI and FEAT receipts, timing against BIDS, fMRIPrep-only nuisance columns, zero additional FEAT smoothing, contrast names and weights, estimability and one common grid. It never searches legacy fits. The printed achieved FWHM range is descriptive.
+
+For a later Wave 2 intake, `python3 -u code/scan_colleague_followup.py` previews source and BIDS folders, registry gaps and potential pairs without opening images. A scan can join only after conversion, QC, upstream AFNI registration and successful FEAT fitting. The default staged QC table is `work/wave2-finish-20261214-213232-927626/qc/run_qc.tsv` in rf1-sra-linux2. For a new batch pass `--staged-qc` with the path to its complete `work/.../qc/run_qc.tsv` to the scanner, dry run and export. The exporter stops if this table misses a registered development follow-up run. No conversion, fitting, paper analysis or validation scoring is launched here.
 
 ### Reviewing group coverage before sharing
 
