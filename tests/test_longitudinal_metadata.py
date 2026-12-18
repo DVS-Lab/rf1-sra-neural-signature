@@ -55,7 +55,11 @@ def test_aggregate_only_with_both_locks(cfg, afni_data, monkeypatch, capsys):
         m.setattr(sys, 'argv', ['audit_longitudinal_metadata.py'])
         intake, counts, ages = meta.audit(cfg)
         meta.main()
+        m.setattr(sys, 'argv', ['audit_longitudinal_metadata.py', '--paper-overlap'])
+        m.setattr(meta, 'baseline_ages', lambda *a: pytest.fail('unnecessary age lookup'))
+        meta.main()
     text = capsys.readouterr().out
+    assert 'Of 2 protected people with a same-task pair, 2 are in the final paper holdout' in text
     assert 'protected' in text and not any(s in text for s in held + people)
     assert not cfg.output('work/colleague_exports').exists()
     assert intake.set_index('group').loc['protected'].to_dict() == dict(
@@ -90,3 +94,21 @@ def test_reject_tampered_receipt_without_printing_id(cfg, afni_data, monkeypatch
     with pytest.raises(SystemExit, match='stale AFNI') as e:
         meta.main()
     assert held[-1] not in str(e.value)
+
+
+def test_final_paper_overlap_uses_qualified_partition_and_counts_each_person_once(
+        cfg, colleague_data, monkeypatch):
+    _, held = colleague_data
+    # Original qualifier, original who failed primary QC, and two supplemental qualifiers.
+    # The last person has two visits but no task in common.
+    levels = {(s, v, task): 'L1' for s in (held[0], held[38], held[50], held[51])
+              for v in meta.VISITS for task in ('socialdoors', 'doors')}
+    levels[held[1], 'ses-01', 'ugr'] = 'L2'
+    levels[held[1], 'ses-02', 'doors'] = 'L1'
+
+    def inventory(base, people, staged):
+        assert people == set(held)
+        return people, set(), set(), levels
+
+    monkeypatch.setattr(meta, 'visit_inventory', inventory)
+    assert meta.paper_overlap(cfg) == (4, 3, 1)

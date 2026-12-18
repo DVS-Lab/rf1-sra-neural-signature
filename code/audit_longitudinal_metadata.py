@@ -1,7 +1,8 @@
 """Internal counts only. No images, nuisance traces, design matrices, scoring or export."""
 import argparse
 from contextlib import redirect_stdout
-from io import StringIO
+from hashlib import sha256 as digest
+from io import BytesIO, StringIO
 import math
 from pathlib import Path
 import re
@@ -9,7 +10,9 @@ import sys
 
 import pandas as pd
 
-from doors_voxelwise import frozen_development_rows
+import doors_voxelwise as locks
+from characterization_audit import PRIMARY
+from revised_design import revised_config
 from export_colleague_copes import baseline_ages, run_qc_reason
 from scan_colleague_followup import (REGISTRY, STAGED_QC, TASKS, fit_folder, fit_record, present,
                                      registered_qc, registered_runs)
@@ -86,12 +89,8 @@ def age_summary(people, ages):
     return stats
 
 
-def audit(base, staged_qc=STAGED_QC):
-    dev, protected = frozen_development_rows(base, eligible_only=False)
-    groups = {'protected': set(protected), 'development': set(dev.subject)}
-    if len(protected) != 62 or protected.intersection(groups['development']):
-        raise PipelineError('Protected roster failed validation')
-    everyone = groups['protected'] | groups['development']
+def visit_inventory(base, everyone, staged_qc):
+    """Apply the same visit and task criteria to either or both frozen partitions."""
     eligible = everyone - source_exclusions(base)
     root = base.repos['linux2']
     registry, staged = root / REGISTRY, root / staged_qc
@@ -100,9 +99,6 @@ def audit(base, staged_qc=STAGED_QC):
         raise PipelineError('Expected AFNI registry and complete Linux2 work/.../qc/run_qc.tsv')
     snapshots = sha256(registry), sha256(staged)
     runs = registered_runs(root, eligible)
-    ages = baseline_ages(base, everyone)
-    if any(not math.isfinite(x) or x <= 0 for x in ages.dropna()):
-        raise PipelineError('Invalid baseline age')
     registered = {s for s, visit, _, _ in runs if visit == 'ses-02'}
     bids = set()
     for subject in eligible:
@@ -124,6 +120,48 @@ def audit(base, staged_qc=STAGED_QC):
     if snapshots != (sha256(registry), sha256(staged)) or eligible != everyone - source_exclusions(base):
         raise PipelineError('Inputs changed during audit. Retry after processing finishes.')
 
+    return eligible, bids, registered, levels
+
+
+def visit_sets(members, levels):
+    sets = {}
+    for v in VISITS:
+        selected = {t: {s for s in members if (s, v, t) in levels} for t in TASKS}
+        selected['both_doors'] = selected['socialdoors'] & selected['doors']
+        selected['all_three'] = selected['both_doors'] & selected['ugr']
+        sets[v] = selected
+    return sets
+
+
+def paper_overlap(base, staged_qc=STAGED_QC):
+    """Count unique protected pairs in the final QC-qualified primary validation sample."""
+    _, protected = locks.frozen_development_rows(base, eligible_only=False)
+    # Both locks are verified above. Bind this second read to the same frozen bytes.
+    raw = revised_config(base, 'samples').output('work/manifest.tsv').read_bytes()
+    if digest(raw).hexdigest() != locks.MANIFEST_HASH:
+        raise PipelineError('Frozen sample manifest changed during overlap audit')
+    frame = pd.read_csv(BytesIO(raw), sep='\t', keep_default_na=False)
+    selected = (frame.policy.eq(PRIMARY) & frame.cohort.eq('partner_pair')
+                & frame.partition.eq('holdout') & frame.eligible.eq(True))
+    paper = set(frame.loc[selected, 'subject'])
+    if len(protected) != 62 or len(paper) != 50 or not paper <= protected:
+        raise PipelineError('Invalid frozen primary holdout membership')
+    _, _, _, levels = visit_inventory(base, protected, staged_qc)
+    sets = visit_sets(protected, levels)
+    matched = set().union(*(sets['ses-01'][t] & sets['ses-02'][t] for t in TASKS))
+    return len(matched), len(matched & paper), len(matched - paper)
+
+
+def audit(base, staged_qc=STAGED_QC):
+    dev, protected = locks.frozen_development_rows(base, eligible_only=False)
+    groups = {'protected': set(protected), 'development': set(dev.subject)}
+    if len(protected) != 62 or protected.intersection(groups['development']):
+        raise PipelineError('Protected roster failed validation')
+    everyone = groups['protected'] | groups['development']
+    eligible, bids, registered, levels = visit_inventory(base, everyone, staged_qc)
+    ages = baseline_ages(base, everyone)
+    if any(not math.isfinite(x) or x <= 0 for x in ages.dropna()):
+        raise PipelineError('Invalid baseline age')
     counts, distributions, intake = [], [], []
     for group, members in groups.items():
         intake.append(dict(group=group, roster=len(members), excluded=len(members-eligible),
@@ -131,12 +169,7 @@ def audit(base, staged_qc=STAGED_QC):
                            pending02=len(members & (bids-registered))))
         for label, subset in [('roster', members), ('BIDS_ses02', members & bids)]:
             distributions.append(dict(group=group, subset=label, **age_summary(subset, ages)))
-        sets = {}
-        for v in VISITS:
-            selected = {t: {s for s in members if (s, v, t) in levels} for t in TASKS}
-            selected['both_doors'] = selected['socialdoors'] & selected['doors']
-            selected['all_three'] = selected['both_doors'] & selected['ugr']
-            sets[v] = selected
+        sets = visit_sets(members, levels)
         any_paired = set()
         for task in sets['ses-01']:
             one, two = (sets[v][task] for v in VISITS)
@@ -151,8 +184,16 @@ def audit(base, staged_qc=STAGED_QC):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--staged-qc', default=STAGED_QC, help='Complete QC snapshot under Linux2 work/')
+    parser.add_argument('--paper-overlap', action='store_true',
+                        help='Only count protected matched pairs inside and outside the final paper N=50')
     args = parser.parse_args()
     try:
+        if args.paper_overlap:
+            total, inside, outside = paper_overlap(load_config(), args.staged_qc)
+            print(f'Of {total} protected people with a same-task pair, {inside} are in the '
+                  f'final paper holdout (N=50) and {outside} are in the other protected 12.')
+            print('Metadata only. All 62 remain protected.')
+            return
         intake, counts, ages = audit(load_config(), args.staged_qc)
     except (PipelineError, OSError, ValueError, KeyError, TypeError) as exc:
         # Avoid dumping identifiers, paths or malformed individual values on errors.
