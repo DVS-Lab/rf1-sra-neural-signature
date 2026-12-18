@@ -1,18 +1,15 @@
 """Internal counts only. No images, nuisance traces, design matrices, scoring or export."""
 import argparse
 from contextlib import redirect_stdout
-from hashlib import sha256 as digest
-from io import BytesIO, StringIO
+from io import StringIO
 import math
 from pathlib import Path
-import re
 import sys
 
 import pandas as pd
 
 import doors_voxelwise as locks
-from characterization_audit import PRIMARY
-from revised_design import revised_config
+from colleague_roster import final_paper_holdout, source_exclusions
 from export_colleague_copes import baseline_ages, run_qc_reason
 from scan_colleague_followup import (REGISTRY, STAGED_QC, TASKS, fit_folder, fit_record, present,
                                      registered_qc, registered_runs)
@@ -20,13 +17,6 @@ from utils import PipelineError, load_config, sha256
 
 
 VISITS = ('ses-01', 'ses-02')
-
-
-def source_exclusions(base):
-    if not base.exclusions.is_dir():
-        raise PipelineError('Current source exclusions are unavailable')
-    return {'sub-' + m[1] for p in base.exclusions.iterdir()
-            if (m := re.match(r'Smith-SRA-([A-Za-z0-9]+)(?:-|$)', p.name, re.I)) and p.is_dir()}
 
 
 def receipt_ok(folder, subject, visit, task, run=None, row=None, parents=()):
@@ -136,16 +126,7 @@ def visit_sets(members, levels):
 def paper_overlap(base, staged_qc=STAGED_QC):
     """Count unique protected pairs in the final QC-qualified primary validation sample."""
     _, protected = locks.frozen_development_rows(base, eligible_only=False)
-    # Both locks are verified above. Bind this second read to the same frozen bytes.
-    raw = revised_config(base, 'samples').output('work/manifest.tsv').read_bytes()
-    if digest(raw).hexdigest() != locks.MANIFEST_HASH:
-        raise PipelineError('Frozen sample manifest changed during overlap audit')
-    frame = pd.read_csv(BytesIO(raw), sep='\t', keep_default_na=False)
-    selected = (frame.policy.eq(PRIMARY) & frame.cohort.eq('partner_pair')
-                & frame.partition.eq('holdout') & frame.eligible.eq(True))
-    paper = set(frame.loc[selected, 'subject'])
-    if len(protected) != 62 or len(paper) != 50 or not paper <= protected:
-        raise PipelineError('Invalid frozen primary holdout membership')
+    paper = final_paper_holdout(base, protected)
     _, _, _, levels = visit_inventory(base, protected, staged_qc)
     sets = visit_sets(protected, levels)
     matched = set().union(*(sets['ses-01'][t] & sets['ses-02'][t] for t in TASKS))

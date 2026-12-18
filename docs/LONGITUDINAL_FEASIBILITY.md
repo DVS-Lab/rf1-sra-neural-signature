@@ -21,7 +21,7 @@ The default uses the December 14 staged QC snapshot. If the upstream AFNI regist
 
 ## Independent pilot on an existing development release
 
-Use the directory ID from a verified AFNI6 archive. The first command prints training and evaluation counts only. The second reads development images. Replace the example ID when using a later release.
+Use the directory ID from a verified development archive under `work/colleague_exports/coverage95/afni6/`. To build another development archive, run `python3 -u code/export_colleague_followup.py` without `--colleague`. The separate `afni6_colleague/` packages can include participants outside the development partition and are ineligible for the pilot. The first command prints training and evaluation counts only. The second reads development images. Replace the example ID when using a later release.
 
 ```bash
 python3 -u code/longitudinal_pilot.py --release c68e84a9c2b467fe
