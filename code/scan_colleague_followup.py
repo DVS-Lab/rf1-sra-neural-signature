@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import sys
 
-from colleague_roster import ColleagueGuard, final_paper_holdout, source_exclusions
+from colleague_roster import source_exclusions
 from colleague_visit_qc import extend_qc, followup_run_qc
 from export_colleague_copes import COPE_INDICES, export_scope, run_qc_reason, visit_run_qc
 from utils import PipelineError, load_config
@@ -128,23 +128,12 @@ def visit_counts(base, scope, session, qc, runs, people):
     return candidates
 
 
-def followup_inputs(base, staged_qc, *, colleague=False):
+def followup_inputs(base, staged_qc):
     """Filter by both locks and current exclusions before inspecting individual paths."""
-    if colleague:
-        print('Checking the paper partition first. The separate colleague release excludes the final 50.')
     scope = export_scope(base)
     blocked = source_exclusions(base)
     people = frozenset(scope['subjects']) - blocked
     scope['guard'].check(people, scope['subjects'])
-    if colleague:
-        protected = scope['guard'].holdout
-        paper = final_paper_holdout(base, protected)
-        # Expand this export only. Keep paper membership flags and both locked partitions intact.
-        extra = protected - paper
-        people = people | (extra - blocked)
-        scope = dict(scope, guard=ColleagueGuard(people, paper), extra=extra)
-        print(f'Colleague release: {len(people)} candidates after source exclusions. '
-              f'Final {len(paper)} excluded from both visits. Paper protections unchanged.')
     scope['subjects'] = sorted(people)
     scope['guard'].check(people, scope['subjects'])
     root = base.repos['linux2']

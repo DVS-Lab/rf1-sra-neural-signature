@@ -5,7 +5,8 @@
 Each row of images.csv identifies one participant, visit, task and fitted contrast in images/.
 Use participant_id, task and cope_index to match visits. Use this archive for both visits.
 Its session 01 Doors maps replace those in the first archive for longitudinal comparisons.
-Eligibility is independent across visits and tasks. {exclusions} and current source exclusions were removed before image selection.
+Eligibility is independent across visits and tasks. Everyone ever reserved for
+validation (62 people) and current source exclusions were removed before image selection.
 
 ## Processing
 

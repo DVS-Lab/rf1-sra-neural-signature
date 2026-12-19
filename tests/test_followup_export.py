@@ -13,11 +13,9 @@ import colleague_visit_qc
 import doors_voxelwise
 from colleague_afni6 import MOTION, SMOOTHED
 from colleague_ugr import ugr_spec
-from scan_colleague_followup import REGISTRY, STAGED_QC, TASKS, fit_folder, followup_inputs
+from scan_colleague_followup import REGISTRY, STAGED_QC, TASKS, fit_folder
 from conftest import fsf_text, l2_text, save_nii
-from export_colleague_copes import export_scope
 from export_colleague_followup import export_followup
-from longitudinal_pilot import release_rows
 from revised_design import revised_config
 from test_colleague_copes import colleague_data
 from utils import PipelineError, sha256
@@ -325,102 +323,22 @@ def test_new_wave_requires_current_qc_and_preserves_previous_zip(cfg, afni_data,
         assert len([r for r in rows if r['participant_id'] == person]) == 2
 
 
-def test_separate_colleague_release_keeps_final_50_out_of_both_visits(cfg, afni_data, monkeypatch, capsys):
-    people, held = afni_data
-    paired, single, blocked = held[38:41]  # Original reservations outside the final 50.
-    final = set(held[:38] + held[50:])
-    root = cfg.repos['linux2']
-    manifest = revised_config(cfg, 'samples').output('work/manifest.tsv')
-    original_hash = sha256(manifest)
-    (cfg.exclusions / ('Smith-SRA-' + blocked[4:] + '-2')).mkdir()
-    fits, quality = [], []
-    for visit in ('ses-01', 'ses-02'):
-        for person in [paired, single, blocked, held[0], held[-1]]:
-            fits.extend(build_fits(cfg, person, visit, 'ugr'))
-            q = visit_rows(person, visit, 'ugr')
-            if person == paired:
-                q[0]['brain_coverage_pct'] = 94.99 if visit == 'ses-02' else 95.
-            if person == single and visit == 'ses-01':
-                q[0]['fd_mean_outlier'] = True
-                q[1]['tsnr_outlier'] = True
-            quality.extend(q)
-    pd.DataFrame(fits).to_csv(root / REGISTRY, sep='\t', index=False, mode='a', header=False)
-    table = root / cfg.paths['qc_table']
-    pd.DataFrame(quality).to_csv(table, sep='\t', index=False, mode='a', header=False,
-                                 columns=pd.read_csv(table, sep='\t', nrows=0).columns)
-    (root / STAGED_QC).write_bytes(table.read_bytes())
-    monkeypatch.setattr(doors_voxelwise, 'QC_HASH', sha256(table))
-    meta = revised_config(cfg, 'samples').output('provenance/samples.json')
-    meta.write_text(json.dumps({**json.loads(meta.read_text()), 'qc_sha256': sha256(table)}))
-
-    original_load = nib.load
-
-    def checked_load(path, *args, **kwargs):
-        assert not set(Path(path).parts) & (final | {blocked, people[3]})
-        return original_load(path, *args, **kwargs)
-
-    monkeypatch.setattr(nib, 'load', checked_load)
-    old = export_followup(cfg)
-    before = sha256(old / 'subject_copes.zip')
-    assert not set(pd.read_csv(old / 'images.csv').participant_id) & set(held)
-    capsys.readouterr()
-    planned = export_followup(cfg, dry_run=True, colleague=True)
-    text = capsys.readouterr().out
-    assert 'Additional 12: 2 with any map, 1 with a matching contrast at both visits.' in text
-    assert 'Final paper holdout overlap across both visits: 0.' in text
-    assert not any(s in text for s in held + people)
-    assert not planned.exists() and planned.parent != old.parent
-    out = export_followup(cfg, colleague=True)
-    assert planned == out and sha256(old / 'subject_copes.zip') == before
-    with ZipFile(out / 'subject_copes.zip') as package:
-        rows = list(csv.DictReader(package.read('images.csv').decode().splitlines()))
-        assert 'final paper validation sample (50 people)' in package.read('README.md').decode()
-        assert not any(s in name for name in package.namelist() for s in final | {blocked})
-    assert set(rows[0]) == set(pd.read_csv(old / 'images.csv', nrows=0).columns)
-    assert {r['participant_id'] for r in rows} == {*people[:2], single, paired}
-    extra = [r for r in rows if r['participant_id'] in held]
-    assert len(extra) == 3 * 17
-    assert {(r['participant_id'], r['session'], r['retained_runs']) for r in extra} == {
-        (paired, 'ses-01', '1,2'), (paired, 'ses-02', '2'), (single, 'ses-02', '1,2')}
-    assert all(r['in_paper_partner_pair'] == r['in_paper_three_paradigm'] == 'False' for r in extra)
-    assert sha256(manifest) == original_hash and export_scope(cfg)['guard'].holdout == set(held)
-    with pytest.raises(PipelineError, match='existing verified AFNI6'):
-        release_rows(cfg, out.name)
-    # Even a copy into the pilot directory must be rejected before image access.
-    out.rename(old.parent / out.name)
-    with pytest.raises(PipelineError, match='outside the current development allowlist'):
-        release_rows(cfg, out.name)
-
-
 def test_colleague_rejects_changed_lock_before_any_image_access(cfg, afni_data, monkeypatch):
     manifest = revised_config(cfg, 'samples').output('work/manifest.tsv')
     manifest.write_text(manifest.read_text() + '\n')
     monkeypatch.setattr(nib, 'load', lambda *a, **k: pytest.fail('opened an image'))
     with pytest.raises(PipelineError, match='manifest changed'):
-        export_followup(cfg, colleague=True)
+        export_followup(cfg)
     assert not cfg.output('work/colleague_exports').exists()
-
-
-def test_colleague_roster_rejects_reintroduced_people_and_unknown_ids(cfg, afni_data):
-    people, held = afni_data
-    expected = set(held[:38] + held[50:])
-    scope, runs, _, _, _ = followup_inputs(cfg, STAGED_QC, colleague=True)
-    assert scope['guard'].holdout == expected
-    assert set(scope['subjects']) == set(people[:3] + held[38:50])
-    assert not expected.intersection(key[0] for key in runs)
-    for person in [held[0], held[-1], people[3], 'sub-unknown']:
-        with pytest.raises(PipelineError, match='outside the approved'):
-            scope['guard'].check([person], scope['subjects'])
-        with pytest.raises(PipelineError, match='outside the approved'):
-            scope['guard'].check([people[0]], scope['subjects'] + [person])
 
 
 def test_separate_december_plan(cfg, afni_data, monkeypatch, capsys):
     people, held = afni_data
     root = cfg.repos['linux2']
     s = people[2]
-    with pytest.raises(PipelineError, match='outside the approved'):
-        export_followup(cfg, colleague=True, additional_visit=held[0])
+    for person in (held[0], held[38], held[-1]):
+        with pytest.raises(PipelineError, match='HOLDOUT LOCK'):
+            export_followup(cfg, additional_visit=person)
     plan = root / 'derivatives' / SMOOTHED['wave2'] / '..' / f'{s}_ses-02/plan.json'
     plan = plan.resolve()
     plan.parent.mkdir()
@@ -440,11 +358,13 @@ def test_separate_december_plan(cfg, afni_data, monkeypatch, capsys):
     monkeypatch.setattr(colleague_visit_qc, 'qc_blob', lambda root, commit, name, expected:
                         fences if name == 'thresholds.tsv' else (root / STAGED_QC).read_bytes())
     before = sha256(root / REGISTRY)
-    out = export_followup(cfg, colleague=True, additional_visit=s)
+    out = export_followup(cfg, additional_visit=s)
     csv_rows = pd.read_csv(out / 'images.csv')
+    assert not set(csv_rows.participant_id) & set(held)
+    assert 'Protected pool overlap across both visits: 0 of 62.' in capsys.readouterr().out
     assert len(csv_rows[(csv_rows.participant_id == s) & (csv_rows.session == 'ses-02')]) == 21
     assert sha256(root / REGISTRY) == before
     quality[0]['qc_complete'] = False
     pd.DataFrame(quality).to_csv(table, sep='\t', index=False)
     with pytest.raises(PipelineError, match='four new, complete'):
-        export_followup(cfg, colleague=True, additional_visit=s)
+        export_followup(cfg, additional_visit=s)

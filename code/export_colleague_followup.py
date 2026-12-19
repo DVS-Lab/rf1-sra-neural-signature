@@ -19,13 +19,11 @@ from utils import PipelineError, load_config, sha256
 
 VISITS = ('ses-01', 'ses-02')
 DESTINATION = Path('work/colleague_exports/coverage95/afni6')
-COLLEAGUE_DESTINATION = DESTINATION.with_name('afni6_colleague')
 
 
-def release_summary(rows, *, colleague=False):
-    label = 'participants' if colleague else 'development participants'
+def release_summary(rows):
     people = {r['participant_id'] for r in rows}
-    lines = [f'{len(rows):,} signed COPEs from {len(people)} {label}.',
+    lines = [f'{len(rows):,} signed COPEs from {len(people)} development participants.',
              '', '| Visit | Task | People | People with all contrasts | L1 COPEs | L2 COPEs |',
              '| --- | --- | ---: | ---: | ---: | ---: |']
     complete = {}
@@ -91,14 +89,12 @@ def add_verified_visit(root, scope, runs, qc, subject):
     return fingerprints
 
 
-def export_followup(base, dry_run=False, staged_qc=STAGED_QC, *, colleague=False, additional_visit=None):
-    if additional_visit and not colleague:
-        raise PipelineError('Additional visit requires --colleague')
+def export_followup(base, dry_run=False, staged_qc=STAGED_QC, *, additional_visit=None):
     registry = base.repos['linux2'] / REGISTRY
     if not present(registry):
         raise PipelineError('Missing AFNI target-6 input registry')
     registry_hash = sha256(registry)
-    scope, runs, staged, _, recent = followup_inputs(base, staged_qc, colleague=colleague)
+    scope, runs, staged, _, recent = followup_inputs(base, staged_qc)
     snapshots = registry_hash, sha256(staged)
     ages = baseline_ages(base, scope['subjects'])
     qc = {s: registered_qc(base, scope['subjects'], s, runs, staged) for s in VISITS}
@@ -117,14 +113,10 @@ def export_followup(base, dry_run=False, staged_qc=STAGED_QC, *, colleague=False
     scope['guard'].check(selected, scope['subjects'])
     if selected & source_exclusions(base):
         raise PipelineError('A source exclusion changed during selection. Retry the export.')
-    if colleague:
-        extra = scope['extra']
-        keys = [{(r['participant_id'], r['task'], r['cope_index']) for r in rows
-                 if r['session'] == visit and r['participant_id'] in extra} for visit in VISITS]
-        paired = {person for person, _, _ in keys[0] & keys[1]}
-        print(f'Additional {len(extra)}: {len(selected & extra)} with any map, '
-              f'{len(paired)} with a matching contrast at both visits.')
-        print(f'Final paper holdout overlap across both visits: {len(selected & scope["guard"].holdout)}.')
+    reserved = scope['guard'].holdout
+    if len(reserved) != 62 or selected & reserved:
+        raise PipelineError('Invalid protected pool or overlap in release')
+    print('Protected pool overlap across both visits: 0 of 62.')
     if additional_visit:
         if any(sha256(path) != value for path, value in fingerprints.items()):
             raise PipelineError('Additional visit inputs changed during selection')
@@ -139,14 +131,12 @@ def export_followup(base, dry_run=False, staged_qc=STAGED_QC, *, colleague=False
     print('QC-passing runs without a registered fit:', dict(sorted(select.missing.items())))
     added = recent & {r['participant_id'] for r in rows if r['session'] == 'ses-02'}
     print(f'Wave 2 additions with at least one selected map: {len(added)}/{len(recent)}.')
-    summary = release_summary(rows, colleague=colleague)
+    summary = release_summary(rows)
     print(summary, flush=True)
     spec = scope['c'].contrasts['ugr']
     contrasts = '\n'.join(f'| {k} | {item["name"]} |' for k, item in spec['copes'].items())
-    exclusions = ('The final paper validation sample (50 people)' if colleague else
-                  'Everyone ever reserved for\nvalidation (62 people)')
     notes = (Path(__file__).with_name('colleague_followup_readme.md').read_text()
-             .format(summary=summary, exclusions=exclusions, contrasts=contrasts,
+             .format(summary=summary, contrasts=contrasts,
                      qc_commit=QC_COMMIT, new_qc=MEASUREMENTS_COMMIT,
                      registry_hash=snapshots[0], staged_hash=snapshots[1]))
     if fingerprints:
@@ -155,7 +145,7 @@ def export_followup(base, dry_run=False, staged_qc=STAGED_QC, *, colleague=False
             notes += f'- Additional {path.name} SHA-256 `{value}`\n'
     # Immutable folders let a later intake coexist with a verified earlier release.
     release = hashlib.sha256((notes + json.dumps(rows, sort_keys=True, default=str)).encode()).hexdigest()[:16]
-    relative = (COLLEAGUE_DESTINATION if colleague else DESTINATION) / release
+    relative = DESTINATION / release
     destination = base.output(relative)
     if destination != base.root / relative:
         raise PipelineError('Follow-up export location resolves outside its designated work folder')
@@ -168,14 +158,12 @@ def export_followup(base, dry_run=False, staged_qc=STAGED_QC, *, colleague=False
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--colleague', action='store_true',
-                        help='Separate two-visit release excluding the final 50. Default excludes all 62.')
     parser.add_argument('--additional-visit', help='BIDS participant ID for the separate December 17 visit')
     parser.add_argument('--dry-run', action='store_true', help='Audit inputs and print counts without writing a ZIP')
     parser.add_argument('--staged-qc', default=STAGED_QC, help='Complete run QC snapshot under Linux2 work/')
     args = parser.parse_args()
     try:
-        export_followup(load_config(), args.dry_run, args.staged_qc, colleague=args.colleague,
+        export_followup(load_config(), args.dry_run, args.staged_qc,
                         additional_visit=args.additional_visit)
     except (PipelineError, OSError, ValueError, KeyError, BadZipFile) as exc:
         sys.exit(f'Follow-up export stopped: {exc}')
