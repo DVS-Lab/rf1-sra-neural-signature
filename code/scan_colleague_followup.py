@@ -26,7 +26,7 @@ def present(path):
     return path.is_file() and path.stat().st_size > 0
 
 
-def registered_runs(root, people):
+def registered_runs(root, people, tasks=TASKS):
     """The upstream AFNI registry distinguishes the December and historical trees."""
     runs = {}
     if not present(root / REGISTRY):
@@ -35,13 +35,13 @@ def registered_runs(root, people):
         for row in csv.DictReader(handle, delimiter='\t'):
             subject = 'sub-' + row['subject'].removeprefix('sub-')
             task = row['task']
-            if subject not in people or task not in TASKS:
+            if subject not in people or task not in tasks:
                 continue
             session = 'ses-' + row['session'].removeprefix('ses-').zfill(2)
             run = int(row['run'])
             key = subject, session, task, run
             if (key in runs or session not in ('ses-01', 'ses-02')
-                    or run not in ((1, 2) if task == 'ugr' else (1,))
+                    or run not in ((1, 2) if task in ('ugr', 'sharedreward', 'trust') else (1,))
                     or row['source'] not in VARIANTS or float(row['afni_target_mm']) != 6
                     or float(row['feat_smoothing_mm']) != 0):
                 raise PipelineError('Ambiguous or unexpected AFNI registry entry')
@@ -68,7 +68,7 @@ def fit_record(folder, task, parents=()):
     if job['output'] != str(folder) or job['task'] != task:
         raise PipelineError('FEAT receipt belongs to another output or task')
     if parents and job['inputs'] != [str(p) for p in parents]:
-        raise PipelineError('UGR L2 receipt references unexpected runs or visits')
+        raise PipelineError('L2 receipt references unexpected runs or visits')
     products = {entry['path']: entry for entry in record['outputs']}
     for k in COPE_INDICES[task]:
         path = folder / (f'cope{k}.feat/stats/cope1.nii.gz' if parents else f'stats/cope{k}.nii.gz')

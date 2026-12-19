@@ -4,7 +4,7 @@
 
 Each row of images.csv identifies one participant, visit, task and fitted contrast in images/.
 Use participant_id, task and cope_index to match visits. Use this archive for both visits.
-Its session 01 Doors maps replace those in the first archive for longitudinal comparisons.
+{replacement}
 Eligibility is independent across visits and tasks. Everyone ever reserved for
 validation (62 people) and current source exclusions were removed before image selection.
 
@@ -18,7 +18,7 @@ The exporter checked fitted TR against each acquisition and verified a common sp
 
 ## Contrasts
 
-Social Doors (socialdoors) and monetary Doors (doors) each use run 1, with COPE 1 for win and
+{partners}Social Doors (socialdoors) and monetary Doors (doors) each use run 1, with COPE 1 for win and
 COPE 2 for loss. The Ultimatum Game responder task (ugr) uses the model-3 activation design.
 On responded trials the decision epoch extends from partner cue through choice feedback.
 High and low refer to endowment. A constant estimates the condition response at its mean
@@ -41,7 +41,7 @@ age is baseline age in years at both visits. tsnr, fd_mean (mm), and brain_cover
 refer to the contributing runs at the stated visit. Two-run values are unweighted means,
 with individual values in the run1 and run2 columns. A blank run field means the run did
 not contribute. A blank age means the baseline age was unavailable. outcome is win/loss
-for Doors and blank for UGR. Use contrast_name to identify the UGR effect. partner is blank.
+for Doors and blank for UGR. Use contrast_name to identify the UGR effect. partner is blank for Doors and UGR.
 
 Each run requires measured coverage of at least 95% of the reference QC target, passing
 high-motion and low-tSNR flags, and known QC values. The target excludes cerebellum and

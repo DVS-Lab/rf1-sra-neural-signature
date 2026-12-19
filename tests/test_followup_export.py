@@ -13,6 +13,8 @@ import colleague_visit_qc
 import doors_voxelwise
 from colleague_afni6 import MOTION, SMOOTHED
 from colleague_ugr import ugr_spec
+import export_colleague_copes as pack
+from final_stress_sources import phase_spec
 from scan_colleague_followup import REGISTRY, STAGED_QC, TASKS, fit_folder
 from conftest import fsf_text, l2_text, save_nii
 from export_colleague_followup import export_followup
@@ -33,6 +35,10 @@ def visit_rows(subject, session, task):
 
 def feat(cfg, subject, session, task, run=None):
     source = 'historical' if session == 'ses-01' else 'wave2'
+    if task == 'sharedreward':
+        return (cfg.repos[task] / 'derivatives/fsl-no-tedana-afni6-v1' / subject / session /
+                (f'L1_task-sharedreward_{session}_model-1_type-act_run-{run}_sm-0.feat' if run else
+                 f'L2_task-sharedreward_{session}_model-1_type-act_sm-0.gfeat'))
     return fit_folder(cfg, subject, session, task, source, run)
 
 
@@ -51,7 +57,11 @@ def build_fits(cfg, subject, session, task):
     root = cfg.repos['linux2']
     source = 'historical' if session == 'ses-01' else 'wave2'
     spec = ugr_spec(cfg) if task == 'ugr' else revised_config(cfg).contrasts[task]
-    if task != 'ugr':
+    if task == 'sharedreward':
+        spec = dict(phase_spec(), repository=task)
+    elif task == 'trust':
+        spec['ev_titles'][10] = 'miss'
+    elif task != 'ugr':
         spec['copes'][3] = cfg.contrasts[task]['copes'][3]
         spec['ev_titles'][4] = 'miss'
     spec['smoothing'] = '0'
@@ -59,7 +69,7 @@ def build_fits(cfg, subject, session, task):
     nvol = len(spec['ev_titles']) + len(columns)
     parents, rows = [], []
     base = dict(subject=subject[4:], session=session[-2:], task=task, root=str(cfg.repos[spec['repository']]))
-    for run in ((1, 2) if task == 'ugr' else (1,)):
+    for run in ((1,) if task in pack.DOORS else (1, 2)):
         tr = 1.71 if session == 'ses-01' and task == 'ugr' and run == 1 else 1.615
         unit = feat(cfg, subject, session, task, run)
         unit.mkdir(parents=True)
@@ -97,7 +107,7 @@ def build_fits(cfg, subject, session, task):
                    bold=str(bold), original=str(original), confounds=str(conf), columns=columns,
                    inputs=[sign(p) for p in (bold, smooth, conf)])
         receipt(unit, job)
-    if task == 'ugr':
+    if task not in pack.DOORS:
         unit = feat(cfg, subject, session, task)
         unit.mkdir()
         (unit / 'design.fsf').write_text(l2_text(spec) + 'set fmri(smooth) 0\n' + ''.join(
@@ -332,13 +342,9 @@ def test_colleague_rejects_changed_lock_before_any_image_access(cfg, afni_data, 
     assert not cfg.output('work/colleague_exports').exists()
 
 
-def test_separate_december_plan(cfg, afni_data, monkeypatch, capsys):
-    people, held = afni_data
+def add_december_inputs(cfg, people, monkeypatch):
     root = cfg.repos['linux2']
     s = people[2]
-    for person in (held[0], held[38], held[-1]):
-        with pytest.raises(PipelineError, match='HOLDOUT LOCK'):
-            export_followup(cfg, additional_visit=person)
     plan = root / 'derivatives' / SMOOTHED['wave2'] / '..' / f'{s}_ses-02/plan.json'
     plan = plan.resolve()
     plan.parent.mkdir()
@@ -357,6 +363,17 @@ def test_separate_december_plan(cfg, afni_data, monkeypatch, capsys):
     fences = b'paradigm\tmetric\tlower_fence\tupper_fence\nsocialdoors\ttsnr\t7\t60\nsocialdoors\tfd_mean\t0\t.5\nugr\ttsnr\t7\t60\nugr\tfd_mean\t0\t.5\n'
     monkeypatch.setattr(colleague_visit_qc, 'qc_blob', lambda root, commit, name, expected:
                         fences if name == 'thresholds.tsv' else (root / STAGED_QC).read_bytes())
+    return quality, table
+
+
+def test_separate_december_plan(cfg, afni_data, monkeypatch, capsys):
+    people, held = afni_data
+    root = cfg.repos['linux2']
+    s = people[2]
+    for person in (held[0], held[38], held[-1]):
+        with pytest.raises(PipelineError, match='HOLDOUT LOCK'):
+            export_followup(cfg, additional_visit=person)
+    quality, table = add_december_inputs(cfg, people, monkeypatch)
     before = sha256(root / REGISTRY)
     out = export_followup(cfg, additional_visit=s)
     csv_rows = pd.read_csv(out / 'images.csv')
@@ -368,3 +385,48 @@ def test_separate_december_plan(cfg, afni_data, monkeypatch, capsys):
     pd.DataFrame(quality).to_csv(table, sep='\t', index=False)
     with pytest.raises(PipelineError, match='four new, complete'):
         export_followup(cfg, additional_visit=s)
+
+
+def test_all_tasks_replaces_baseline_on_identical_runs(cfg, afni_data, monkeypatch):
+    people, held = afni_data
+    pack.export(cfg, 'all')
+    original = cfg.output('work/colleague_exports/coverage95/all/subject_copes.zip')
+    before = sha256(original)
+    with ZipFile(original) as z:
+        baseline = list(csv.DictReader(z.read('images.csv').decode().splitlines()))
+    additions = []
+    for task in pack.PARTNERS:
+        for subject in sorted({r['participant_id'] for r in baseline if r['task'] == task} | {held[38]}):
+            additions.extend(build_fits(cfg, subject, 'ses-01', task))
+    pd.DataFrame(additions).to_csv(cfg.repos['linux2'] / REGISTRY, sep='\t', index=False, mode='a', header=False)
+    load = nib.load
+
+    def guarded(path, *args, **kwargs):
+        assert not set(Path(path).parts).intersection(held)
+        assert '/derivatives/fsl/' not in str(path)
+        return load(path, *args, **kwargs)
+
+    monkeypatch.setattr(nib, 'load', guarded)
+    add_december_inputs(cfg, people, monkeypatch)
+    predicted = export_followup(cfg, dry_run=True, all_tasks=True, additional_visit=people[2])
+    assert not predicted.exists()
+    out = export_followup(cfg, all_tasks=True, additional_visit=people[2])
+    assert predicted == out and out.parent.name == 'afni6_all'
+    with ZipFile(out / 'subject_copes.zip') as z:
+        rows = list(csv.DictReader(z.read('images.csv').decode().splitlines()))
+        assert 'replaces both earlier packages' in z.read('README.md').decode()
+    assert {r['task'] for r in rows} == set(TASKS + pack.PARTNERS)
+
+    def partner_keys(records):
+        return {(r['participant_id'], r['session'], r['task'], r['cope_index'], r['partner'],
+                 r['outcome'], r['retained_runs'], r['source_level']) for r in records
+                if r['task'] in pack.PARTNERS}
+
+    assert sum(r['participant_id'] == people[2] and r['session'] == 'ses-02' for r in rows) == 21
+    assert partner_keys(rows) == partner_keys(baseline)
+    assert sha256(original) == before
+    assert not set(held).intersection(r['participant_id'] for r in rows)
+    first = feat(cfg, people[0], 'ses-01', 'sharedreward')
+    first.rename(first.with_suffix('.missing'))
+    with pytest.raises(PipelineError, match='Missing or inestimable partner'):
+        export_followup(cfg, all_tasks=True, dry_run=True)

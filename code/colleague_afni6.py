@@ -10,7 +10,8 @@ import nibabel as nib
 import numpy as np
 
 from colleague_ugr import ugr_spec
-from export_colleague_copes import COPE_INDICES, DOORS, SubjectCope, qualifying_runs
+from export_colleague_copes import COPE_INDICES, DOORS, PARTNERS, SubjectCope, qualifying_runs
+from final_stress_sources import phase_spec
 from inventory import header_info, same_grid
 from preflight import estimable_contrasts, parse_fsf, read_feat_matrix, verify_design_con, verify_l1, verify_l2
 from scan_colleague_followup import TASKS, VARIANTS, fit_folder, fit_record, present
@@ -103,25 +104,25 @@ def check_l1(c, key, row, folder, job, values):
     return {k for k in COPE_INDICES[task] if ok[k-1]}
 
 
-def check_l2(c, subject, session, source, parents):
+def check_l2(c, subject, session, task, source, parents):
     if parents[0].parent != parents[1].parent:
-        raise PipelineError('UGR runs came from different processing variants')
-    output = fit_folder(c, subject, session, 'ugr', source, None)
-    result = verified_design(output, subject, session, 'ugr', parents)
+        raise PipelineError('L1 runs came from different processing variants')
+    output = fit_folder(c, subject, session, task, source, None)
+    result = verified_design(output, subject, session, task, parents)
     if result is None:
         return None
     record, values = result
-    verify_l2(values, c.contrasts['ugr'])
+    verify_l2(values, c.contrasts[task])
     if float(values['fmri(smooth)']) != 0:
-        raise PipelineError('Extra smoothing in UGR fixed effects')
+        raise PipelineError('Extra smoothing in fixed effects')
     for i, parent in enumerate(parents, 1):
         if values[f'feat_files({i})'] != str(parent):
-            raise PipelineError('UGR L2 design uses unexpected inputs')
+            raise PipelineError('L2 design uses unexpected inputs')
         check_signature(parent / 'no_tedana_success.json', record['dependencies'])
     for name, n in [('design.mat', 2), ('design.con', 1)]:
         matrix = read_feat_matrix(output / name)
         if matrix.shape != (n, 1) or not np.allclose(matrix, 1):
-            raise PipelineError('UGR L2 must be a within-visit fixed-effects mean')
+            raise PipelineError('L2 must be a within-visit fixed-effects mean')
     return output
 
 
@@ -137,7 +138,12 @@ class AfniMaps:
         c = scope['c']
         c.repos['ugr'] = base.repos['ugr']
         c.contrasts['ugr'] = ugr_spec(base)
-        for task in TASKS:
+        tasks = TASKS
+        if 'partner_runs' in scope:
+            tasks += PARTNERS
+            c.contrasts['sharedreward'] = dict(phase_spec(), repository='sharedreward')
+            c.contrasts['trust']['ev_titles'][10] = 'miss'
+        for task in tasks:
             spec = c.contrasts[task]
             if task in DOORS:
                 spec['ev_titles'][4] = 'miss'
@@ -161,7 +167,16 @@ class AfniMaps:
                   f'aCompCor columns {min(components)}–{max(components)}.')
 
     def __call__(self, scope, qc, subject, task, *, session):
-        passing, reason = qualifying_runs(scope, qc, subject, task)
+        requested = None
+        if task in PARTNERS:
+            if session != 'ses-01':
+                raise PipelineError('Partner maps are session 01 only')
+            requested = scope['partner_runs'].get((subject, task))
+            if not requested:
+                raise InputUnavailable('outside_original_partner_sample')
+        passing, reason = qualifying_runs(scope, qc, subject, task, requested=requested)
+        if requested and requested != passing:
+            raise PipelineError('Original partner runs no longer pass frozen QC')
         if not passing:
             raise InputUnavailable(reason)
         c = scope['c']
@@ -182,12 +197,14 @@ class AfniMaps:
             fitted[run] = folder, check_l1(c, key, row, folder, job, values)
             metrics[run] = (round(job['tr'], 5), job['after_mm'],
                             sum(col.startswith('a_comp_cor_') for col in job['columns']))
+        if requested and tuple(fitted) != requested:
+            raise PipelineError('Missing original partner run in AFNI6 registry or fits')
         if not fitted:
             raise InputUnavailable('no_registered_AFNI6_fit')
         l2 = None
         if len(fitted) == 2:
             parents = [fitted[r][0] for r in (1, 2)]
-            l2 = check_l2(c, subject, session, self.runs[subject, session, task, 1]['source'], parents)
+            l2 = check_l2(c, subject, session, task, self.runs[subject, session, task, 1]['source'], parents)
         images, missing = {}, {}
         for k in COPE_INDICES[task]:
             runs = tuple(r for r, (_, estimable) in fitted.items() if k in estimable)
@@ -213,6 +230,8 @@ class AfniMaps:
                 raise PipelineError('Inconsistent grid across AFNI6 maps')
             zstat = stats / f'zstat{number}.nii.gz'
             images[k] = SubjectCope(path, c.contrasts[task]['copes'][k]['name'], runs, present(zstat))
+        if requested and (missing or any(im.runs != requested for im in images.values())):
+            raise PipelineError('Missing or inestimable partner contrast or changed run membership')
         if not images:
             raise InputUnavailable('+'.join(sorted(set(missing.values()))))
         for run in {r for image in images.values() for r in image.runs}:

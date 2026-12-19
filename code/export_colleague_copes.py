@@ -261,9 +261,11 @@ def fitted_maps(scope, subject, task, runs, indices, *, session='ses-01'):
     return images
 
 
-def qualifying_runs(scope, qc, subject, task, *, historical=False):
+def qualifying_runs(scope, qc, subject, task, *, historical=False, requested=None):
     scope['guard'].check([subject], scope['subjects'])
-    if task == 'sharedreward':
+    if requested is not None:
+        candidates = requested
+    elif task == 'sharedreward':
         unit = scope['phase_index'].get(subject)
         if unit is None:
             return (), 'no_verified_phase_outcomes'
@@ -336,7 +338,7 @@ def overlap_text(participants, complete):
 
 
 def image_plan(base, tasks, scope, ages, qc, *, session='ses-01', selector=select_maps):
-    if 'sharedreward' in tasks:
+    if 'sharedreward' in tasks and selector is select_maps:
         scope['phase_index'] = phase_index(scope)
     sources, rows, participants, complete = [], [], {}, {}
     for task in tasks:

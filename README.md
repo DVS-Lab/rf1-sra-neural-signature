@@ -1,5 +1,18 @@
 # RF1-SRA social reward, context, and closeness — current v4 launch
 
+## Combined private five-task AFNI target-6 export
+
+From the neural-signature checkout on Linux2, set `VISIT` to the reviewed December 17 BIDS participant ID (including `sub-`) and run
+
+```bash
+git pull --ff-only && git -C ../rf1-sra-linux2 fetch origin main
+python3 -u code/export_colleague_followup.py --all-tasks --additional-visit "${VISIT:?Set the reviewed BIDS ID}"
+```
+
+Append `--dry-run` for selection checks without a write. A full run performs the same checks before packaging. Look for zero overlap with the 62 protected participants and a final `Verified` line giving the path and size. Share only the verified `work/colleague_exports/coverage95/afni6_all/<release>/subject_copes.zip` over the approved private channel. It contains images, one CSV and one README.
+
+This release uses the original `all/subject_copes.zip` CSV to match the exact baseline partner participants, runs and conditions. It reads fresh AFNI target-6, fMRIPrep-only FEAT fits for these maps and checks the original QC decisions, estimability and fixed-effects inputs. Missing replacements stop the release. The [Shared Reward recovery](https://github.com/DVS-Lab/rf1-sra-linux2/blob/main/docs/afni6-stats.md) verified all 309 upstream L2 fits. The single unestimable Trust visit did not contribute to the original partner archive. The other three tasks use the two-visit procedure below. No model fitting or MRIQC job is launched here.
+
 ## Private subject-level COPE package
 
 To prepare the outcome maps, image-level CSV and group mask comparison on Linux2, use the existing analysis environment.
