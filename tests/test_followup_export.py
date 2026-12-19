@@ -413,3 +413,38 @@ def test_colleague_roster_rejects_reintroduced_people_and_unknown_ids(cfg, afni_
             scope['guard'].check([person], scope['subjects'])
         with pytest.raises(PipelineError, match='outside the approved'):
             scope['guard'].check([people[0]], scope['subjects'] + [person])
+
+
+def test_separate_december_plan(cfg, afni_data, monkeypatch, capsys):
+    people, held = afni_data
+    root = cfg.repos['linux2']
+    s = people[2]
+    with pytest.raises(PipelineError, match='outside the approved'):
+        export_followup(cfg, colleague=True, additional_visit=held[0])
+    plan = root / 'derivatives' / SMOOTHED['wave2'] / '..' / f'{s}_ses-02/plan.json'
+    plan = plan.resolve()
+    plan.parent.mkdir()
+    jobs, quality = [], []
+    for task in TASKS:
+        build_fits(cfg, s, 'ses-02', task)
+        for row in visit_rows(s, 'ses-02', task):
+            folder = feat(cfg, s, 'ses-02', task, row['run'])
+            jobs.append(json.loads((folder / 'no_tedana_success.json').read_text())['job'])
+            quality.append(dict(row, qc_complete=True, missing_metrics=''))
+    plan.write_text(json.dumps(dict(runs=jobs)))
+    table = root / 'work/wave2-finish-20261217-171747-192311/qc/run_qc.tsv'
+    table.parent.mkdir(parents=True)
+    pd.DataFrame(quality + [dict(quality[0], subject=people[0], qc_complete=False)]).to_csv(
+        table, sep='\t', index=False)
+    fences = b'paradigm\tmetric\tlower_fence\tupper_fence\nsocialdoors\ttsnr\t7\t60\nsocialdoors\tfd_mean\t0\t.5\nugr\ttsnr\t7\t60\nugr\tfd_mean\t0\t.5\n'
+    monkeypatch.setattr(colleague_visit_qc, 'qc_blob', lambda root, commit, name, expected:
+                        fences if name == 'thresholds.tsv' else (root / STAGED_QC).read_bytes())
+    before = sha256(root / REGISTRY)
+    out = export_followup(cfg, colleague=True, additional_visit=s)
+    csv_rows = pd.read_csv(out / 'images.csv')
+    assert len(csv_rows[(csv_rows.participant_id == s) & (csv_rows.session == 'ses-02')]) == 21
+    assert sha256(root / REGISTRY) == before
+    quality[0]['qc_complete'] = False
+    pd.DataFrame(quality).to_csv(table, sep='\t', index=False)
+    with pytest.raises(PipelineError, match='four new, complete'):
+        export_followup(cfg, colleague=True, additional_visit=s)

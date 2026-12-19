@@ -8,11 +8,11 @@ from zipfile import BadZipFile
 
 from threadpoolctl import threadpool_limits
 
-from colleague_afni6 import AfniMaps
+from colleague_afni6 import AfniMaps, SMOOTHED
 from colleague_roster import source_exclusions
-from colleague_visit_qc import MEASUREMENTS_COMMIT
+from colleague_visit_qc import MEASUREMENTS_COMMIT, extend_qc
 from doors_voxelwise import QC_COMMIT
-from export_colleague_copes import baseline_ages, image_plan, task_counts, write_package
+from export_colleague_copes import baseline_ages, image_plan, task_counts, visit_run_qc, write_package
 from scan_colleague_followup import REGISTRY, STAGED_QC, TASKS, followup_inputs, present, registered_qc
 from utils import PipelineError, load_config, sha256
 
@@ -55,16 +55,58 @@ def release_summary(rows, *, colleague=False):
     return '\n'.join(lines)
 
 
-def export_followup(base, dry_run=False, staged_qc=STAGED_QC, *, colleague=False):
+def add_verified_visit(root, scope, runs, qc, subject):
+    """Append only the four separately processed December follow-up runs in memory."""
+    scope['guard'].check([subject], scope['subjects'])
+    session = 'ses-02'
+    expected = {(subject, task, r) for task, r in [('doors', 1), ('socialdoors', 1), ('ugr', 1), ('ugr', 2)]}
+    if any(k[:2] == (subject, session) for k in runs):
+        raise PipelineError('Additional visit already in registry. Check for an updated cohort snapshot.')
+    tree = root / 'derivatives' / SMOOTHED['wave2']
+    plan = tree.parent / f'{subject}_{session}' / 'plan.json'
+    table = root / 'work/wave2-finish-20261217-171747-192311/qc/run_qc.tsv'
+    if not present(plan) or not present(table):
+        raise PipelineError('Missing December visit plan or staged QC')
+    fingerprints = {path: sha256(path) for path in (plan, table)}
+    measured = visit_run_qc(table.read_bytes(), [subject], session, TASKS)
+    if (set(measured.index) != expected or not measured.qc_complete.str.upper().eq('TRUE').all()
+            or not measured.missing_metrics.eq('').all() or expected.intersection(qc[session].index)):
+        raise PipelineError('Expected four new, complete December QC rows without overlap')
+    jobs = json.loads(plan.read_text())['runs']
+    if len(jobs) != 4 or {(subject, j['task'], int(j['run'])) for j in jobs} != expected:
+        raise PipelineError('Unexpected December visit plan')
+    for job in jobs:
+        task, run = job['task'], int(job['run'])
+        stem = f'{subject}_{session}_task-{task}_run-{run}'
+        receipt = tree / 'runs' / stem / 'receipt.json'
+        if job['key'] != stem or not present(receipt):
+            raise PipelineError('Missing or mismatched December AFNI receipt')
+        saved = json.loads(receipt.read_text())
+        if saved['target_mm'] != 6:
+            raise PipelineError('Unexpected December AFNI target')
+        runs[subject, session, task, run] = dict(source='wave2', original=job['original'],
+            bold=job['bold'], sha256=saved['output_sha256'], after_mm=job['after_mm'])
+    qc[session] = extend_qc(root, qc[session], measured, session)
+    print('Supplemented baseline registry in memory with four separately verified December runs.')
+    return fingerprints
+
+
+def export_followup(base, dry_run=False, staged_qc=STAGED_QC, *, colleague=False, additional_visit=None):
+    if additional_visit and not colleague:
+        raise PipelineError('Additional visit requires --colleague')
     registry = base.repos['linux2'] / REGISTRY
     if not present(registry):
         raise PipelineError('Missing AFNI target-6 input registry')
     registry_hash = sha256(registry)
     scope, runs, staged, _, recent = followup_inputs(base, staged_qc, colleague=colleague)
     snapshots = registry_hash, sha256(staged)
-    select = AfniMaps(base, scope, runs)
     ages = baseline_ages(base, scope['subjects'])
     qc = {s: registered_qc(base, scope['subjects'], s, runs, staged) for s in VISITS}
+    fingerprints = {}
+    if additional_visit:
+        fingerprints = add_verified_visit(base.repos['linux2'], scope, runs, qc, additional_visit)
+        recent.add(additional_visit)
+    select = AfniMaps(base, scope, runs)
     sources, rows = [], []
     with threadpool_limits(limits=1, user_api='blas'):
         for session in VISITS:
@@ -83,6 +125,14 @@ def export_followup(base, dry_run=False, staged_qc=STAGED_QC, *, colleague=False
         print(f'Additional {len(extra)}: {len(selected & extra)} with any map, '
               f'{len(paired)} with a matching contrast at both visits.')
         print(f'Final paper holdout overlap across both visits: {len(selected & scope["guard"].holdout)}.')
+    if additional_visit:
+        if any(sha256(path) != value for path, value in fingerprints.items()):
+            raise PipelineError('Additional visit inputs changed during selection')
+        counts = {t: sum(r['participant_id'] == additional_visit and r['task'] == t
+                         and r['session'] == 'ses-02' for r in rows) for t in TASKS}
+        print('Additional visit selected COPEs:', counts)
+        if not any(counts.values()):
+            raise PipelineError('No eligible maps selected for the additional visit')
     if snapshots != (sha256(registry), sha256(staged)):
         raise PipelineError('Registry or QC changed during selection. Retry after upstream processing finishes.')
     select.describe_runs()
@@ -99,6 +149,10 @@ def export_followup(base, dry_run=False, staged_qc=STAGED_QC, *, colleague=False
              .format(summary=summary, exclusions=exclusions, contrasts=contrasts,
                      qc_commit=QC_COMMIT, new_qc=MEASUREMENTS_COMMIT,
                      registry_hash=snapshots[0], staged_hash=snapshots[1]))
+    if fingerprints:
+        notes += '\nOne additional session 02 visit used a separate AFNI plan and four complete QC rows.\n'
+        for path, value in fingerprints.items():
+            notes += f'- Additional {path.name} SHA-256 `{value}`\n'
     # Immutable folders let a later intake coexist with a verified earlier release.
     release = hashlib.sha256((notes + json.dumps(rows, sort_keys=True, default=str)).encode()).hexdigest()[:16]
     relative = (COLLEAGUE_DESTINATION if colleague else DESTINATION) / release
@@ -116,10 +170,12 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--colleague', action='store_true',
                         help='Separate two-visit release excluding the final 50. Default excludes all 62.')
+    parser.add_argument('--additional-visit', help='BIDS participant ID for the separate December 17 visit')
     parser.add_argument('--dry-run', action='store_true', help='Audit inputs and print counts without writing a ZIP')
     parser.add_argument('--staged-qc', default=STAGED_QC, help='Complete run QC snapshot under Linux2 work/')
     args = parser.parse_args()
     try:
-        export_followup(load_config(), args.dry_run, args.staged_qc, colleague=args.colleague)
+        export_followup(load_config(), args.dry_run, args.staged_qc, colleague=args.colleague,
+                        additional_visit=args.additional_visit)
     except (PipelineError, OSError, ValueError, KeyError, BadZipFile) as exc:
         sys.exit(f'Follow-up export stopped: {exc}')
